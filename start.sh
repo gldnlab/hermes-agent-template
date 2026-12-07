@@ -1,8 +1,18 @@
 #!/bin/bash
 set -e
 
-# Mirror dashboard-ref-only's startup: create every directory hermes expects
-# and seed a default config.yaml if the volume is empty. Without these,
+# Refuse links before seeding directories/stamps. Config and .env are seeded
+# by the preparation worker only after interrupted PM publication is recovered.
+for path in /data/.hermes /data/.hermes/config.yaml /data/.hermes/.env /data/.hermes/profiles \
+            /data/.hermes/.install_method /data/.hermes/auth.json; do
+  if [ -L "$path" ]; then
+    echo "[template-config-migrate] ERROR: refusing symlinked Hermes path: $path" >&2
+    exit 1
+  fi
+done
+
+# Create the directories Hermes expects before the admin server starts.
+# The preparation worker seeds config only after journal recovery. Without these,
 # `hermes dashboard` endpoints that hit logs/, sessions/, cron/, etc. can fail
 # with opaque errors even though no auth is actually involved.
 # NOTE (hermes >= v2026.7.1): several dirs were consolidated and are now
@@ -20,42 +30,33 @@ mkdir -p /data/.hermes/cron /data/.hermes/sessions /data/.hermes/logs \
          /data/.hermes/workspace /data/.hermes/skins /data/.hermes/plans \
          /data/.hermes/home
 
-# Offer the fork's readable dashboard skin through Hermes's native picker.
-# Seed only missing files so a locally customized theme survives redeploys.
-mkdir -p /data/.hermes/dashboard-themes
-for theme_file in /app/dashboard-themes/*.yaml; do
-  [ -f "$theme_file" ] || continue
-  theme_destination="/data/.hermes/dashboard-themes/$(basename "$theme_file")"
-  if [ ! -e "$theme_destination" ]; then
-    cp "$theme_file" "$theme_destination"
-  fi
-done
-
 # Stamp the install method as "docker" so hermes treats this as an immutable
-# container image, not a pip checkout. hermes's detect_install_method() reads
-# $HERMES_HOME/.install_method FIRST (before any .git / pip fallback). Without
-# this stamp the template falls through to "pip" — because the Dockerfile strips
-# /opt/hermes-agent/.git — and the dashboard's "Update Hermes" button then runs
-# a real `hermes update` (PyPI pip-upgrade) INSIDE the running container. That
-# upgrade is ephemeral (reverts on the next redeploy) and can desync the Python
-# package from the image's pre-built web_dist/ui-tui bundles. Stamping "docker"
-# makes that button correctly refuse with "pull a fresh image / redeploy", which
-# matches the real upgrade path here (bump HERMES_REF in Railway + redeploy).
-# Written unconditionally each boot so it stays correct and self-heals.
+# container image, not a pip checkout. detect_install_method() reads the
+# code-scoped /opt/hermes-agent/.install_method baked by Dockerfile first, then
+# this home-scoped stamp when running in a container, before .git / pip fallback.
+# Those stamps make the dashboard's "Update Hermes" button refuse an ephemeral
+# in-container pip upgrade, which could desync the Python package from this
+# image's pre-built web_dist/ui-tui bundles. The real upgrade path is to bump
+# HERMES_REF and redeploy. Rewrite this home stamp each boot to self-heal it.
 printf 'docker\n' > /data/.hermes/.install_method
 
-if [ ! -f /data/.hermes/config.yaml ] && [ -f /opt/hermes-agent/cli-config.yaml.example ]; then
-  cp /opt/hermes-agent/cli-config.yaml.example /data/.hermes/config.yaml
-fi
+# PM now owns optional dependencies. Keep any legacy lazy-packages directory
+# intact for rollback, but never load its Python 3.12 extensions into 3.14.
+unset HERMES_LAZY_INSTALL_TARGET
 
-[ ! -f /data/.hermes/.env ] && touch /data/.hermes/.env
+# server.py binds /setup and /health before running template_helpers/prepare_hermes.py under a
+# bounded, visible supervisor. That worker settles interrupted PM publication,
+# refreshes the current image's dependencies and migrates root/named configs
+# before either Hermes child can start.
 
 # Bootstrap OAuth tokens from env var (e.g. xAI Grok SuperGrok).
 # Set HERMES_AUTH_JSON_BOOTSTRAP to the contents of a locally-generated
 # ~/.hermes/auth.json. Written only once — subsequent token refreshes update
 # the file in place on the persistent volume.
+# Created under umask 077 so the tokens are never briefly world-readable
+# between the write and the chmod.
 if [ ! -f /data/.hermes/auth.json ] && [ -n "${HERMES_AUTH_JSON_BOOTSTRAP}" ]; then
-  printf '%s' "${HERMES_AUTH_JSON_BOOTSTRAP}" > /data/.hermes/auth.json
+  (umask 077 && printf '%s' "${HERMES_AUTH_JSON_BOOTSTRAP}" > /data/.hermes/auth.json)
   chmod 600 /data/.hermes/auth.json
 fi
 
@@ -67,37 +68,22 @@ fi
 #                    and the new cross-profile gate makes `--replace` REFUSE a
 #                    pid it cannot prove owns this HERMES_HOME (gateway/run.py
 #                    "Refusing --replace"), which no retry can clear
-#   gateway.sock  -> a stale control socket blocks the fresh bind
+#   gateway.sock  -> a stale control socket blocks the fresh bind; since
+#                    v0.23.4 a failed control-socket bind is FATAL at gateway
+#                    startup, so this sweep is load-bearing
+#   processes.json and each named profile's gateway.pid/processes.json ->
+#                    v0.23.4's own container boot (hermes_cli/container_boot.py
+#                    _STALE_RUNTIME_FILES) clears these per profile: an equal
+#                    PID in a new container is a different process
 # No hermes process can be running here (we are pre-exec in a fresh
-# container), so removing all three unconditionally is safe.
-rm -f /data/.hermes/gateway.pid /data/.hermes/gateway.lock /data/.hermes/gateway.sock
-
-# Apply the same stale-runtime cleanup to every gateway this template
-# supervises. Hermes v2026.8.27 refuses `--replace` when a persisted lock cannot
-# be attributed to the current container, and named profiles keep their own
-# runtime records under profiles/<name>/.
-IFS=',' read -ra extra_profiles <<< "${HERMES_EXTRA_PROFILES:-}"
-for raw_profile in "${extra_profiles[@]}"; do
-  profile="${raw_profile//[[:space:]]/}"
-  if [[ ! "$profile" =~ ^[A-Za-z0-9._-]+$ || "$profile" == "." || "$profile" == ".." ]]; then
-    [ -z "$profile" ] || echo "Skipping invalid HERMES_EXTRA_PROFILES entry: $profile" >&2
-    continue
-  fi
-  profile_home="/data/.hermes/profiles/$profile"
-  rm -f "$profile_home/gateway.pid" "$profile_home/gateway.lock" "$profile_home/gateway.sock"
+# container), so removing them unconditionally is safe.
+rm -f /data/.hermes/gateway.pid /data/.hermes/gateway.lock /data/.hermes/gateway.sock \
+      /data/.hermes/processes.json
+for profile in /data/.hermes/profiles/*/; do
+  [ -d "$profile" ] && [ ! -L "${profile%/}" ] || continue
+  rm -f "${profile}gateway.pid" "${profile}processes.json"
 done
 
-
-# Durable lazy-install target for opt-in backends (supermemory, mem0, firecrawl, etc.).
-# The template installs hermes into system Python (`uv pip install --system`) with no
-# venv, so `uv pip install` at runtime fails with "No virtual environment found." Set
-# HERMES_LAZY_INSTALL_TARGET to redirect runtime package installs into a writable dir
-# on the persistent volume — same mechanism the official Docker image bakes in. This
-# must be exported so the gateway process inherits it; hermes_bootstrap.py activates it
-# at startup. Without it, any lazy dep (including opt-in providers like supermemory)
-# fails on every fresh container deploy.
-mkdir -p /data/.hermes/lazy-packages
-export HERMES_LAZY_INSTALL_TARGET=/data/.hermes/lazy-packages
 
 # HERMES_DASHBOARD_PUBLIC_URL is deliberately NOT exported here. server.py owns
 # it: build_hermes_env() sets it only alongside the basic-auth credentials that
@@ -106,4 +92,4 @@ export HERMES_LAZY_INSTALL_TARGET=/data/.hermes/lazy-packages
 # Dashboard has no respawn supervisor every proxied page 503s until redeploy
 # while /setup and /health stay green. Setting it here would skip that pairing.
 
-exec python /app/server.py
+exec /opt/hermes/wrapper-venv/bin/python -E -s /app/server.py

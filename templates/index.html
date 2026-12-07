@@ -629,8 +629,32 @@
   }
   .hint { font-size: 12px; color: var(--text-dim); margin-top: 6px; }
   .hint.warn { color: var(--yellow); }
+  .codex-setup { --text-dim: #9ba6b6; }
+  .codex-setup h3 { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+  .codex-setup .hint { line-height: 1.6; margin-top: 8px; max-width: 75ch; }
+  .codex-setup .codex-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  .codex-setup .codex-model { margin-top: 24px; }
+  .codex-model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+  .codex-model-row .btn { white-space: nowrap; min-height: 38px; }
+  .codex-setup .codex-ready { color: var(--green); margin-top: 12px; }
+  @media (max-width: 600px) {
+    .codex-model-row { grid-template-columns: 1fr; }
+    .codex-model-row .btn { width: 100%; }
+  }
   code { font-family: var(--font-mono); color: var(--accent); }
   .field-gap { margin-top: 12px; }
+
+  .hindsight-upgrade-notice {
+    background: rgba(210, 153, 34, 0.08);
+    border: 1px solid rgba(210, 153, 34, 0.4);
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+    line-height: 1.55;
+  }
+  .hindsight-upgrade-notice strong { color: var(--yellow); }
+  .hindsight-upgrade-notice p { margin-top: 5px; font-size: 13px; }
+  .hindsight-upgrade-notice a { color: var(--accent2); text-underline-offset: 2px; }
 
   /* ── Guide steps ─────────────────────────────────── */
   .guide-section {
@@ -1119,6 +1143,18 @@
   <!-- Main panels -->
   <div id="main">
 
+    <div class="hindsight-upgrade-notice" x-show="status.preparation?.state && status.preparation.state !== 'ready'" x-cloak role="status" aria-live="polite" style="margin:20px;">
+      <strong x-text="status.preparation?.state === 'failed' ? 'Hermes preparation needs attention' : 'Preparing Hermes…'"></strong>
+      <p x-text="status.preparation?.message"></p>
+      <p>Chat and configuration changes wait until preparation finishes. Progress is also recorded in the deployment logs.</p>
+      <button class="btn sm" x-show="status.preparation?.state === 'failed' && !status.preparation?.requires_restore" @click="retryPreparation()">Retry preparation</button>
+      <button class="btn sm" x-show="status.preparation?.requires_restore" @click="page='backup'">Open Backup &amp; Restore</button>
+    </div>
+
+    <template x-for="(warning, i) in status.preparation?.warnings || []" :key="i">
+      <div class="hindsight-upgrade-notice" role="note" style="margin:20px;" x-text="warning"></div>
+    </template>
+
     <!-- ── Setup panel ─────────────────────────────── -->
     <div class="panel" :class="{active: page==='setup'}">
       <div class="panel-header">
@@ -1126,6 +1162,16 @@
         <div class="panel-subtitle">Configure your Hermes Agent</div>
       </div>
       <div class="panel-body">
+
+        <div class="hindsight-upgrade-notice" x-show="status.hindsight_configured === true" role="note">
+          <strong>Check Hindsight memory after this upgrade</strong>
+          <p>At least one profile uses Hindsight. This update keeps your stored memories and plugin source. Older Hindsight plugins can need an update before setup or dependency repair works. Check <a href="/?force=1">Hermes Dashboard</a> &rarr; Plugins and Memory for each affected profile; review custom plugin changes before updating, then test recall and retention.</p>
+        </div>
+
+        <div class="hindsight-upgrade-notice" x-show="status.email_authserv_missing?.length" x-cloak role="note">
+          <strong>Email needs a receiving-server authentication setting</strong>
+          <p>In <a href="/?force=1">Hermes Dashboard</a> &rarr; Channels &rarr; Email, set <strong>Receiving MTA authserv-id</strong> to the exact value in your receiving server’s topmost Authentication-Results header. Profiles: <span x-text="(status.email_authserv_missing || []).join(', ')"></span>. Until configured, authenticated incoming mail is rejected even if the account connects. After saving, test with a new email.</p>
+        </div>
 
         <div style="background:rgba(98,114,255,0.06);border:1px solid rgba(98,114,255,0.2);border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:13px;color:var(--text-dim);">
           New to Hermes? Head over to the <a href="#" @click.prevent="page='guide'" style="color:var(--accent2);text-decoration:none;font-weight:500;">How to Setup</a> section for a step-by-step guide on getting started.
@@ -1138,7 +1184,7 @@
         </div>
         <div class="card">
           <p class="hint" style="margin:0 0 12px;line-height:1.55;">
-            Select a provider, paste its key and enter a model, then click <strong>Save &amp; Start</strong>.
+            Select a provider, add its API key or connect an account, and choose a model. Then click <strong>Save &amp; Start</strong>.
             You can add multiple providers — each saves alongside the others.
             Configured providers appear in the list below with a Remove button.
             Every provider Hermes supports is also manageable from the
@@ -1232,9 +1278,9 @@
             </div>
           </template>
 
-          <div class="field-gap" x-show="selectedProvider">
+          <div class="field-gap" x-show="selectedProvider && providerMap[selectedProvider]?.isOauth !== 'codex'">
             <label class="field-label">LLM Model</label>
-            <input type="text" x-model="model"
+            <input type="text" :value="vars.LLM_MODEL||''" @input="vars.LLM_MODEL=$event.target.value"
                    :placeholder="providerMap[selectedProvider]?.modelPlaceholder || (selectedProvider === 'xAI Grok (SuperGrok)' || selectedProvider === 'xAI' ? 'e.g. grok-4.3'
                      : selectedProvider === 'Anthropic (Claude)' ? 'e.g. claude-sonnet-4-20250514'
                      : selectedProvider === 'AWS Bedrock' ? 'e.g. anthropic.claude-3-5-sonnet-20241022-v2:0'
@@ -1248,7 +1294,53 @@
             <p class="hint" x-show="selectedProvider === 'AWS Bedrock'">e.g. <code>anthropic.claude-3-5-sonnet-20241022-v2:0</code>, <code>us.meta.llama3-2-90b-instruct-v1:0</code></p>
             <p class="hint" x-show="selectedProvider === 'Fireworks AI'">Format: <code>accounts/fireworks/models/&lt;model-id&gt;</code></p>
             <p class="hint" x-show="selectedProvider === 'MiniMax' || selectedProvider === 'MiniMax (China)'">e.g. <code>MiniMax-M3</code>, <code>MiniMax-M2.7</code></p>
-            <p class="hint" x-show="!['xAI Grok (SuperGrok)','xAI','Anthropic (Claude)','AWS Bedrock','Fireworks AI','MiniMax','MiniMax (China)','Custom Endpoint','Azure Foundry','9Router','OmniRoute'].includes(selectedProvider) && selectedProvider">Check your provider's docs for model names. OpenRouter format: <code>provider/model-name</code></p>
+            <p class="hint" x-show="!['xAI Grok (SuperGrok)','xAI','Anthropic (Claude)','AWS Bedrock','Fireworks AI','Atlas Cloud','MiniMax','MiniMax (China)','Custom Endpoint','Azure Foundry','9Router','OmniRoute'].includes(selectedProvider) && selectedProvider">Check your provider's docs for model names. OpenRouter format: <code>provider/model-name</code></p>
+          </div>
+        </div>
+
+        <div class="card codex-setup" x-show="selectedProvider === 'ChatGPT (OAuth)' || codex.status === 'waiting'" x-cloak>
+          <h3>ChatGPT connection</h3>
+          <p class="hint">Sign in on OpenAI’s verification page to authorize this deployment. Hermes manages your connection; no OpenAI API key is needed. For named profiles, use Hermes Dashboard &rarr; Keys.</p>
+          <div aria-live="polite">
+            <p class="hint" x-show="codex.busy">Working…</p>
+            <p class="hint" x-show="codex.connected && codex.status !== 'waiting'">Connected. Choose a model and confirm it below.</p>
+            <template x-if="codex.status === 'waiting'">
+              <div>
+                <p class="hint">Open the verification page, enter this code, and return here. Authorization is checked automatically.</p>
+                <label class="field-label" for="codex-device-code">One-time code</label>
+                <input id="codex-device-code" type="text" readonly :value="codex.user_code" style="font-family:var(--font-mono);font-size:20px;">
+                <div class="codex-actions">
+                  <a class="btn primary" :href="codex.verification_url" target="_blank" rel="noopener noreferrer">Open verification page</a>
+                  <button class="btn" @click="copyCodexCode()">Copy code</button>
+                  <button class="btn" @click="cancelCodex()" :disabled="codex.busy">Cancel authorization</button>
+                </div>
+                <p class="hint" x-show="codex.expires_at">Waiting for approval · code expires <span x-text="codex.expires_at ? new Date(codex.expires_at * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''"></span></p>
+              </div>
+            </template>
+          </div>
+          <p class="hint warn" x-show="codex.error" x-text="codex.error" role="alert"></p>
+          <div class="codex-actions" x-show="codex.status !== 'waiting'">
+            <button class="btn primary" @click="startCodex()" :disabled="codex.busy || saving || configNeedsLoad" x-text="codex.connected ? 'Reconnect ChatGPT' : 'Connect ChatGPT'"></button>
+            <button class="btn danger" x-show="codex.connected" @click="disconnectCodex()" :disabled="codex.busy || saving">Disconnect</button>
+          </div>
+          <div class="codex-model" x-show="codex.connected && selectedProvider === 'ChatGPT (OAuth)' && codex.status !== 'waiting'">
+            <label class="field-label" for="codex-model">ChatGPT model</label>
+            <div class="codex-model-row">
+            <select id="codex-model" x-model="vars.LLM_MODEL" :disabled="codex.modelsLoading || codex.busy || saving">
+              <option value="" x-text="codex.modelsLoading ? 'Loading models…' : '— Select model —'"></option>
+              <template x-if="vars.LLM_MODEL && !codex.models.includes(vars.LLM_MODEL)">
+                <option :value="vars.LLM_MODEL" x-text="vars.LLM_MODEL + ' (saved; not in current list)'" disabled></option>
+              </template>
+              <template x-for="model in codex.models" :key="model"><option :value="model" x-text="model"></option></template>
+            </select>
+            <button class="btn primary" @click="confirmCodexModel()"
+                    :disabled="codex.busy || saving || codex.modelsLoading || !codex.models.includes(vars.LLM_MODEL) || (codex.confirmedModel === vars.LLM_MODEL && modelProvider === 'openai-codex')"
+                    x-text="codex.confirmedModel === vars.LLM_MODEL && modelProvider === 'openai-codex' ? 'Model confirmed' : 'Confirm model'"></button>
+            </div>
+            <p class="hint codex-ready" role="status" x-show="codex.confirmedModel && codex.confirmedModel === vars.LLM_MODEL && modelProvider === 'openai-codex'">ChatGPT is ready. Click <strong>Save &amp; Start</strong> below to apply your settings and start Hermes.</p>
+            <p class="hint">Model choices come from Hermes. Access and usage limits depend on your OpenAI account.</p>
+            <p class="hint warn" x-show="codex.modelsError" x-text="codex.modelsError" role="alert"></p>
+            <div class="codex-actions"><button class="btn" @click="loadCodexModels()" :disabled="codex.modelsLoading">Reload model list</button></div>
           </div>
         </div>
 
@@ -1482,6 +1574,9 @@
                   <label class="field-label">Project ID</label>
                   <input type="text" :value="vars.BROWSERBASE_PROJECT_ID||''" @input="vars.BROWSERBASE_PROJECT_ID=$event.target.value">
                 </div>
+                <p x-show="t.key==='BROWSERBASE_API_KEY'||t.key==='BROWSER_USE_API_KEY'" class="hint" style="margin-top:8px;">
+                  This image has no local browser, so web browsing stays off until a cloud browser key is saved.
+                </p>
               </div>
             </div>
           </template>
@@ -1536,6 +1631,37 @@
           <button class="btn success" @click="resumeBot()">▶ Resume</button>
         </div>
 
+        <!-- v0.23.4: a profiles_run_elsewhere/ marker (only reachable here via
+             a restored backup) makes Hermes exit 78 before reading config. -->
+        <div x-show="status.run_elsewhere" role="alert"
+             style="padding:12px 14px;margin-bottom:16px;background:rgba(248,81,73,0.09);
+                    border:1px solid rgba(248,81,73,0.35);border-radius:8px;">
+          <div style="color:var(--red);font-weight:600;font-size:13px;">This profile is marked to run on another machine</div>
+          <div style="color:var(--text-dim);font-size:12px;margin-top:3px;">
+            <span x-text="status.run_elsewhere"></span>
+            The marker usually comes from a restored backup. Remove the folder
+            <code>/data/.hermes/profiles_run_elsewhere/</code> (Railway shell) and Start the gateway.
+          </div>
+        </div>
+
+        <div class="stat-card" style="margin-bottom:16px;padding:12px 14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div class="stat-label" style="margin-bottom:0;color:var(--text);">Default Profile Storage</div>
+            <div class="stat-value" style="font-size:14px;"
+                 :class="{green: status.storage?.status==='ok', red: status.storage?.status==='degraded', yellow: status.storage?.status==='unknown'}"
+                 x-text="status.storage?.status==='ok' ? 'Check OK' : status.storage?.status==='degraded' ? 'Needs attention' : 'Unknown'"></div>
+          </div>
+          <div x-show="status.storage?.status==='degraded'" role="alert"
+               style="font-size:12px;color:var(--text);margin-top:8px;">
+            <span x-show="status.storage?.reason==='corrupt'">Hermes reports that state.db is corrupt. Stop the gateway before recovering or restoring a known-good backup; chat history and replies may fail.</span>
+            <span x-show="status.storage?.reason!=='corrupt'">Hermes could not read state.db reliably. Check Logs before relying on chat history or replies.</span>
+          </div>
+          <div x-show="status.storage?.status==='unknown'"
+               style="font-size:12px;color:var(--text);margin-top:8px;">
+            The Hermes dashboard did not return a storage result. Database health is unconfirmed.
+          </div>
+        </div>
+
         <div class="stat-grid">
           <div class="stat-card">
             <div class="stat-label">Gateway State</div>
@@ -1553,7 +1679,7 @@
           </div>
           <div class="stat-card">
             <div class="stat-label">Model</div>
-            <div class="stat-value" style="font-size:12px;word-break:break-all;" x-text="model||'—'"></div>
+            <div class="stat-value" style="font-size:12px;word-break:break-all;" x-text="vars.LLM_MODEL||'—'"></div>
           </div>
         </div>
 
@@ -1561,6 +1687,20 @@
           <button class="btn success" @click="startGw()"        :disabled="gw.state==='running'">▶ Start</button>
           <button class="btn danger"  @click="stopGw()"         :disabled="gw.state==='stopped'">■ Stop</button>
           <button class="btn"         @click="restartGateway()">↺ Restart</button>
+          <button class="btn"         @click="applyDependencies()">Apply dependencies</button>
+        </div>
+        <p class="hint">Apply dependencies restarts the Hermes dashboard and a running gateway after a plugin asks for a restart. A stopped gateway stays stopped; paused bots stay paused. Open chats briefly reconnect.</p>
+
+        <div class="card" x-show="status.preparation?.integrations?.length" x-cloak>
+          <div class="section-label">Last integration check</div>
+          <template x-for="item in status.preparation?.integrations || []" :key="item.profile + ':' + item.name">
+            <div style="margin-bottom:12px;">
+              <strong x-text="item.profile + ' · ' + item.name"></strong>
+              <p class="hint" x-text="item.message"></p>
+              <p class="hint" x-show="item.retry_command">Retry explicitly in the Hermes Console: <code x-text="item.retry_command"></code></p>
+            </div>
+          </template>
+          <p class="hint">These results were recorded during preparation. After changing plugins or dependencies, check their current status in Hermes Dashboard &rarr; Plugins or Memory. Source presence does not verify service access or stored memories; test the integration before relying on backups of external provider files.</p>
         </div>
 
         <div class="status-split" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
@@ -1633,6 +1773,7 @@
         </template>
 
         <div class="section-label" style="margin-top:20px;">Approved Users</div>
+        <div class="hint" style="margin-bottom:10px;">Revoke removes the pairing approval. Other Hermes or Railway access rules may still allow this user; remove those separately.</div>
         <div class="empty-state" x-show="approved.length===0">No approved users yet.</div>
         <div class="card" style="padding:0;overflow:hidden;" x-show="approved.length>0">
           <table class="data-table">
@@ -1673,19 +1814,52 @@
       </div>
       <div class="panel-body">
 
-        <div class="section-label">Download Backup</div>
+        <div class="section-label">Create Backup</div>
         <div class="card" style="padding:16px;">
           <p style="font-size:13px;color:var(--text-dim);line-height:1.6;margin:0 0 12px;">
-            Downloads a full snapshot of this deployment — config, provider keys, channel tokens,
-            approved users, chat history, memories, skills, and cron jobs — as a single .zip.
+            Downloads Hermes-home data — config, provider keys, channel tokens,
+            approved users, chat history, skills, cron jobs, and supported provider files — as a single .zip.
+            Hindsight cloud/external memory and embedded PostgreSQL files under /data/.pg0 are not included;
+            back up the external service and the full /data volume separately before relying on this zip for a restore.
+            Check selected memory plugins before exporting; an unavailable plugin can leave its provider files out of this ZIP.
             Upload it via Restore below on another deployment to reproduce this bot there.
             <strong style="color:var(--text);">The file is not encrypted</strong> — it contains
             your API keys and bot tokens in plain text, so store it somewhere safe.
           </p>
-          <button class="btn" @click="downloadBackup()" :disabled="backupBusy">
-            <span x-show="!backupBusy">⬇ Download Backup</span>
-            <span x-show="backupBusy">Preparing…</span>
+          <button class="btn" @click="createBackup()" :disabled="backupBusy || backupJobs.some(j => j.status === 'running')">
+            <span x-show="!backupBusy">Create Backup</span>
+            <span x-show="backupBusy">Starting…</span>
           </button>
+          <button class="btn" type="button" @click="loadBackupJobs()" style="margin-left:8px;">Refresh status</button>
+          <div class="restore-result err" x-show="backupStatusError || backupActionError" role="alert" x-cloak>
+            <span x-text="backupActionError || backupStatusError"></span>
+          </div>
+          <div x-show="backupJobs.length" x-cloak style="margin-top:16px;" role="status" aria-live="polite">
+            <template x-for="job in backupJobs" :key="job.id">
+              <div style="padding:11px 0;border-top:1px solid var(--border);font-size:13px;line-height:1.55;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                  <strong x-text="job.status === 'running' ? 'Creating backup' : job.status === 'ready' ? 'Backup ready' : job.status === 'failed' ? 'Backup failed' : 'Backup expired'"></strong>
+                  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                    <span style="color:var(--text-dim);" x-text="fmtDate(job.started_at)"></span>
+                    <button class="btn sm danger" type="button" @click="removeBackupJob(job)"
+                            :disabled="job.status === 'running' || !!removingBackupId"
+                            :aria-label="'Remove backup from ' + fmtDate(job.started_at)">
+                      <span x-text="removingBackupId === job.id ? 'Removing…' : 'Remove'"></span>
+                    </button>
+                  </div>
+                </div>
+                <div x-show="job.status === 'ready' || job.status === 'running'"
+                     style="color:var(--text-dim);margin-top:3px;" x-text="backupJobText(job)"></div>
+                <div x-show="job.warning" x-text="job.warning" style="color:var(--yellow);margin-top:5px;"></div>
+                <div x-show="job.error" x-text="job.error" style="color:var(--red);margin-top:5px;"></div>
+                <a class="btn sm" x-show="job.status === 'ready'" :href="job.download_url" download
+                   style="display:inline-block;margin-top:9px;">Download ZIP</a>
+              </div>
+            </template>
+          </div>
+          <p x-show="backupJobs.length" x-cloak style="color:var(--text-dim);font-size:12px;line-height:1.5;margin:10px 0 0;">
+            Prepared files remain available for 6 hours while this container is running. Download one before redeploying.
+          </p>
         </div>
 
         <div class="section-label" style="margin-top:20px;">Restore from Backup</div>
@@ -1693,7 +1867,7 @@
           <p style="font-size:13px;color:var(--text-dim);line-height:1.6;margin:0 0 12px;">
             Uploading a backup here <strong style="color:var(--text);">overwrites</strong> this
             deployment's current config, credentials, and data with the backup's contents, then
-            briefly restarts the gateway. Anything changed here since the backup was taken (e.g.
+            prepares the restored settings before restarting Hermes. Anything changed here since the backup was taken (e.g.
             newer user approvals) can be lost. A safety snapshot of the current state is taken
             automatically first — see below if you need to recover it.
           </p>
@@ -1716,7 +1890,7 @@
               <span x-show="!restoreFile">Drop a backup .zip here, or <span class="dropzone-link">browse</span></span>
               <span x-show="restoreFile" class="dropzone-file" x-text="restoreFile ? restoreFile.name : ''"></span>
             </div>
-            <div class="dropzone-sub" x-show="!restoreFile">Only .zip files created by Download Backup</div>
+            <div class="dropzone-sub" x-show="!restoreFile">Only .zip files created by Backup &amp; Restore</div>
             <div class="dropzone-sub" x-show="restoreFile" x-text="restoreFile ? fmtBytes(restoreFile.size) + ' — click or drop again to replace' : ''"></div>
           </label>
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;">
@@ -1732,6 +1906,60 @@
             <span x-text="restoreResult ? restoreResult.msg : ''"></span>
           </div>
         </div>
+
+        <!-- Automatic pre-upgrade backup (template_helpers/pre_upgrade_backup.py):
+             taken once, before any Hermes code runs, on the first boot of a new
+             Hermes release over existing data. Same format as a manual backup. -->
+        <template x-if="preUpgrade">
+          <div>
+            <div class="section-label" style="margin-top:20px;">Automatic Pre-upgrade Backup</div>
+            <div class="card">
+              <template x-if="preUpgrade.available">
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                    <div style="font-size:13px;">
+                      Saved before upgrading to Hermes <code x-text="preUpgrade.to"></code>
+                      on <span x-text="fmtDate(preUpgrade.started_at)"></span>
+                      · <span x-text="fmtBytes(preUpgrade.size)"></span>
+                    </div>
+                    <a class="btn sm" href="/setup/api/backup/pre-upgrade/download">⬇ Download</a>
+                  </div>
+                  <div style="font-size:12px;color:var(--text-dim);margin-top:4px;">
+                    Stored on this volume as <code x-text="'/data/.hermes/backups/' + preUpgrade.name"></code>.
+                    Download a copy too: a backup kept only on the same volume is lost with the volume.
+                  </div>
+                  <div x-show="preUpgrade.status==='incomplete'" style="font-size:12px;color:var(--yellow);margin-top:6px;">
+                    Some files could not be included: <span x-text="(preUpgrade.warnings||[]).slice(0,3).join('; ')"></span>
+                  </div>
+                  <div style="font-size:12px;color:var(--text-dim);margin-top:10px;line-height:1.6;">
+                    <strong style="color:var(--text);">To go back to the previous Hermes release:</strong>
+                    <ol style="margin:4px 0 0 18px;padding:0;">
+                      <li>Download this backup.</li>
+                      <li>Point your Railway service at the previous release branch
+                          (for example <code>release/v0.22.2/2</code>) and redeploy. It will refuse to start on the upgraded data — that is expected.</li>
+                      <li>Open Setup → Backup &amp; Restore there, choose this file and click <em>Upload &amp; Restore</em>.
+                          (The older Setup also lists this backup under Safety Snapshots, dated the day of the upgrade.)</li>
+                    </ol>
+                    Anything changed after the upgrade — chats, approved users, memories, settings — is not in this backup.
+                    ChatGPT or xAI may ask you to sign in again after the restore. Delete any named profile created after the upgrade before restoring.
+                  </div>
+                </div>
+              </template>
+              <template x-if="!preUpgrade.available">
+                <div style="font-size:13px;color:var(--yellow);">
+                  <span x-show="preUpgrade.status==='skipped'">
+                    No automatic backup was made before upgrading to Hermes <code x-text="preUpgrade.to"></code>:
+                    the volume needed <span x-text="fmtBytes(preUpgrade.needed_bytes)"></span> free and had
+                    <span x-text="fmtBytes(preUpgrade.free_bytes)"></span>.
+                  </span>
+                  <span x-show="preUpgrade.status==='failed'"
+                        x-text="'The automatic backup before upgrading to Hermes ' + preUpgrade.to + ' failed: ' + (preUpgrade.reason||'unknown error')"></span>
+                  <span x-show="preUpgrade.status!=='skipped' && preUpgrade.status!=='failed'">The automatic pre-upgrade backup is no longer on this volume.</span>
+                </div>
+              </template>
+            </div>
+          </div>
+        </template>
 
         <div class="section-label" style="margin-top:20px;">Safety Snapshots</div>
         <div class="empty-state" x-show="snapshots.length===0">None yet — one is taken automatically before every restore.</div>
@@ -1773,8 +2001,9 @@
         <div class="guide-section">
           <div class="guide-section-title">
             <span class="guide-num">1</span>
-            Get a Free LLM API Key
+            Choose an LLM Provider
           </div>
+          <p class="hint">For ChatGPT, choose <strong>ChatGPT (OAuth)</strong> on Setup, connect with the displayed one-time code, choose a model and save. For a free API-key option, follow the OpenRouter steps below.</p>
           <ol class="step-list">
             <li>
               Go to <a href="https://openrouter.ai" target="_blank" rel="noopener">openrouter.ai</a> and create a free account.
@@ -1852,7 +2081,8 @@
         <div style="background:rgba(98,114,255,0.06);border:1px solid rgba(98,114,255,0.2);border-radius:8px;padding:12px 15px;margin-bottom:20px;font-size:13px;color:var(--text-dim);line-height:1.6;">
           <div style="margin-bottom:8px;">
             <code>main</code> always ships the <strong style="color:var(--text);">latest</strong> release — that is what you get by default.
-            To stay on, or roll back to, a particular Hermes version, point your Railway service at that release's branch and redeploy.
+            To stay on a particular Hermes version, point your Railway service at that release's branch and redeploy.
+            Reverting the branch does not undo changes already made to the persistent volume; restore a pre-upgrade backup if its data must also be rolled back.
           </div>
           <div>
             Release branches are named <code>release/&lt;hermes-version&gt;/&lt;n&gt;</code>.
@@ -1862,22 +2092,138 @@
           </div>
         </div>
 
+        <div class="changelog-entry major">
+          <div class="changelog-date">November 28, 2026</div>
+          <div class="changelog-meta">
+            <span class="meta-box"><span class="meta-label">Git branch</span><code>release/v0.23.4/1</code></span>
+            <span class="meta-box version"><span class="meta-label">Hermes compatible version</span><code>v0.23.4</code></span>
+          </div>
+          <div class="changelog-group">Hermes update</div>
+          <ul class="changelog-list">
+            <li>Hermes Agent v0.22.2 → v0.23.4.</li>
+            <li>Before v0.23.4 first starts on an existing volume, the template saves an automatic backup of your data. Setup → Backup &amp; Restore shows it with a Download button and the steps to go back to v0.22.2; v0.22.2 refuses upgraded data, so going back means restoring this backup there.</li>
+            <li>Chat in the dashboard and <code>hermes</code> commands in its terminal now need the bot running: while it is stopped in Setup, they don’t start.</li>
+            <li>FAL image generation and the Office documents skill work on first use without installing packages; <code>hermes</code> is available in <code>railway ssh</code> login shells.</li>
+            <li>GitHub Copilot moved out of Hermes into a plugin. Setup no longer offers it; existing Copilot setups keep working, and Hermes installs the plugin for them.</li>
+            <li>Hermes now always offers the bot a web browser, which needs a cloud browser on Railway: browsing stays off until a Browserbase or Browser Use key is saved in Setup → Tools.</li>
+            <li>A chat interrupted by a crash or forced restart stays paused until someone sends <code>/discard</code>. A WhatsApp-only bot stops if WhatsApp asks for a passkey check, which can’t be completed on Railway.</li>
+            <li>Hermes no longer deletes ended chats older than 90 days unless you turn session pruning on; the dashboard’s “Move to a single Hermes” card does not apply to Railway.</li>
+          </ul>
+          <div class="changelog-group">Changes to support upstream updates</div>
+          <ul class="changelog-list">
+            <li>The dashboard, Chat and Kanban sign in correctly behind Railway’s HTTPS edge with v0.23.4’s stricter session cookies.</li>
+            <li>Stop in Setup now really stops the bot: a gateway Hermes starts on its own while the bot is stopped (Cron “Run now”, Kanban, a terminal command) is stopped once idle, and taken over when the bot should be running.</li>
+            <li>Restore and Apply dependencies stop the bot even mid-conversation. A restore that Hermes refuses before changing anything leaves the bot running instead of blocking it.</li>
+            <li>A settings migration that stops partway, or a config written by a newer Hermes, no longer keeps the bot offline; Setup shows a warning and the real reason for any failure.</li>
+            <li>Restores started from the Hermes dashboard’s own import buttons are blocked; use Setup → Backup &amp; Restore, which takes a safety snapshot first.</li>
+          </ul>
+          <div class="changelog-group">Bug fixes</div>
+          <ul class="changelog-list">
+            <li>Pairing approvals made at the same moment are no longer lost, and revoking a user also cancels their pending requests.</li>
+            <li>Custom-endpoint API keys that Hermes stores are masked in Setup and removed along with their provider.</li>
+            <li>Restores no longer abort on volumes holding data that Hermes leaves out of backups, such as provider-plugin caches.</li>
+          </ul>
+          <div class="changelog-group">Improvements</div>
+          <ul class="changelog-list">
+            <li>Status shows “starting” until the bot can answer, and explains a restored profile that is marked to run on another machine.</li>
+            <li>Bundled skills update once before Hermes starts, so none get stuck as “modified”; an HTTP(S)_PROXY variable no longer breaks the dashboard.</li>
+          </ul>
+        </div>
+
         <div class="changelog-entry minor">
-          <div class="changelog-date">August 13, 2026</div>
+          <div class="changelog-date">October 19, 2026</div>
+          <div class="changelog-meta">
+            <span class="meta-box"><span class="meta-label">Git branch</span><code>release/v0.22.2/2</code></span>
+            <span class="meta-box version"><span class="meta-label">Hermes compatible version</span><code>v0.22.2</code></span>
+          </div>
+          <div class="changelog-group">Improvements</div>
+          <ul class="changelog-list">
+            <li>Connect ChatGPT from Setup with a one-time code, confirm a Hermes-listed model before starting, and reconnect or disconnect your account.</li>
+          </ul>
+          <div class="changelog-group">Bug fixes</div>
+          <ul class="changelog-list">
+            <li>Dashboard-selected models and endpoint settings survive gateway restarts and unrelated setup saves; outdated setup forms are rejected before they can overwrite newer settings.</li>
+            <li>Changing or removing a SuperGrok connection preserves other saved OAuth accounts during token refresh.</li>
+          </ul>
+        </div>
+
+        <div class="changelog-entry major">
+          <div class="changelog-date">October 17, 2026</div>
+          <div class="changelog-meta">
+            <span class="meta-box"><span class="meta-label">Git branch</span><code>release/v0.22.2/1</code></span>
+            <span class="meta-box version"><span class="meta-label">Hermes compatible version</span><code>v0.22.2</code></span>
+          </div>
+          <div class="changelog-group">Hermes update</div>
+          <ul class="changelog-list">
+            <li>Hermes Agent v2026.9.24 → v0.22.2, with the release’s managed Python and toolchain built into the image.</li>
+            <li>Email accounts using authenticated senders need Receiving MTA authserv-id in the native Channels → Email settings. Setup highlights missing pins; test with a new email after saving.</li>
+            <li>Several integrations now come from Hermes’ plugin catalog. Startup checks selected integrations and shows missing-plugin recovery commands; existing customized plugins are preserved. Older Hindsight plugins may need a reviewed update before setup or repair.</li>
+          </ul>
+          <div class="changelog-group">Changes to support upstream updates</div>
+          <ul class="changelog-list">
+            <li>Setup stays available while dependencies and root/named-profile settings are prepared. Progress, warnings, failures and retry controls are visible; chat starts after preparation completes.</li>
+            <li>Setup saves, provider changes and removal use Hermes’ new config rules while preserving unrelated settings and refusing damaged YAML.</li>
+            <li>Apply dependencies restarts the dashboard and a running gateway without changing configuration. A stopped gateway stays stopped and paused bots stay paused.</li>
+            <li>Restore prepares and migrates the imported root and named profiles before restarting Hermes. Preparation failures leave chat stopped and the safety snapshot available; an interrupted import stays blocked across redeploys until recovered.</li>
+          </ul>
+        </div>
+
+        <div class="changelog-entry minor">
+          <div class="changelog-date">October 15, 2026</div>
           <div class="changelog-meta">
             <span class="meta-box">
               <span class="meta-label">Git branch</span>
-              <code>release/v2026.8.3/2</code>
+              <code>release/v2026.9.24/2</code>
             </span>
             <span class="meta-box version">
               <span class="meta-label">Hermes compatible version</span>
-              <code>v2026.8.3</code>
+              <code>v2026.9.24</code>
             </span>
           </div>
 
+          <div class="changelog-group">Improvements</div>
+          <ul class="changelog-list">
+            <li><strong>Atlas Cloud</strong> is now in the Setup provider dropdown (OpenAI-compatible gateway, <code>ATLASCLOUD_API_KEY</code>).</li>
+          </ul>
+        </div>
+
+        <div class="changelog-entry major">
+          <div class="changelog-date">October 6, 2026</div>
+          <div class="changelog-meta">
+            <span class="meta-box">
+              <span class="meta-label">Git branch</span>
+              <code>release/v2026.9.24/1</code>
+            </span>
+            <span class="meta-box version">
+              <span class="meta-label">Hermes compatible version</span>
+              <code>v2026.9.24</code>
+            </span>
+          </div>
+
+          <div class="changelog-group">Hermes update</div>
+          <ul class="changelog-list">
+            <li>Updated <strong>Hermes Agent to v2026.9.24</strong> (from v2026.9.21). Browser Chat now lets you choose a workspace for a new session.</li>
+            <li><strong>Hindsight memory is now a catalog plugin.</strong> This update does not delete your stored memory bank or saved settings. If Hindsight is configured, Setup shows a notice to check each affected profile. Install a missing plugin from the Hermes catalog for that profile, then test recall and retention. Embedded mode remains unavailable in this default root-running image.</li>
+            <li><strong>Back up Hindsight data separately for rollback or cloning.</strong> The Hermes zip does not include external memory or embedded PostgreSQL under <code>/data/.pg0</code>; this existing limit is now explained on the Backup page.</li>
+            <li><strong>Bot Screen is not available in this Railway image.</strong> Browser Chat and its new workspace picker work here; the Desktop screen viewer needs a separate runtime and proxy integration.</li>
+            <li><strong>Old named-profile replies may need attention.</strong> Hermes now records new outgoing replies in the root ledger. Startup warns and continues when it finds an old unfinished reply; a sender can ask again, but that starts a new turn and may repeat tool actions. An unreadable ledger still stops the upgrade.</li>
+            <li><strong>Use full IDs in hand-written allowlists.</strong> A short entry like <code>alice</code> no longer grants access to <code>alice@example.com</code>; users approved in this panel already have full IDs.</li>
+          </ul>
+
+          <div class="changelog-group">Changes to support upstream updates</div>
+          <ul class="changelog-list">
+            <li><strong>Existing configs run through Hermes' backed-up migration before startup, including named profiles.</strong> Older profile instructions and the template's model setting are protected if migration fails. Check warnings and confirm that an old MCP server marked disabled now stays off.</li>
+            <li><strong>Restore refuses an incomplete safety backup.</strong> Databases with the same name in different profiles are checked separately before existing data is changed.</li>
+          </ul>
+
           <div class="changelog-group">Bug fixes</div>
           <ul class="changelog-list">
-            <li><strong>Dashboard model choices now survive restarts.</strong> The Railway setup wrapper used to keep a second active model in <code>.env</code> and overwrite Hermes' <code>config.yaml</code> with it whenever the gateway started. Hermes' own model picker is now the sole source of truth, and stale legacy values are removed automatically.</li>
+            <li><strong>Large manual backups now run as visible background jobs.</strong> Create one from Backup &amp; Restore, watch its phase and file count, and download the prepared ZIP in a separate request. The job and its outcome remain visible after a page reload. Prepared downloads remain available for 6 hours while the container stays up; a restart clearly marks an interrupted or unavailable job so it can be retried.</li>
+            <li><strong>Backup entries can be removed individually.</strong> Remove clears an expired or failed entry; removing a ready backup also deletes its prepared ZIP after confirmation. A running backup or active download is protected.</li>
+            <li><strong>Unreadable config is no longer replaced.</strong> Save, gateway start and xAI OAuth show an error so you can repair the original file.</li>
+            <li><strong>Pairing approvals survive legacy folder aliases and interrupted writes.</strong> Revoke warns when another access rule may still grant access instead of claiming the user was blocked.</li>
+            <li><strong>Status now flags detected chat-history storage problems; Dashboard Stop stays stopped, and planned Restarts no longer count as crashes.</strong></li>
+            <li><strong>Runtime setup warnings now explain what survives redeploy.</strong> Hermes packages on <code>/data</code> persist, while some provider-specific installers may need to be run again.</li>
           </ul>
         </div>
 
@@ -2231,7 +2577,8 @@ function app() {
     { key: 'TAVILY_API_KEY',         label: 'Tavily (search)',            secret: true  },
     { key: 'PERPLEXITY_API_KEY',     label: 'Perplexity (search)',        secret: true  },
     { key: 'FAL_KEY',                label: 'FAL (image gen)',            secret: true  },
-    { key: 'BROWSERBASE_API_KEY',    label: 'Browserbase',                secret: true  },
+    { key: 'BROWSERBASE_API_KEY',    label: 'Browserbase (cloud browser)', secret: true  },
+    { key: 'BROWSER_USE_API_KEY',    label: 'Browser Use (cloud browser)', secret: true  },
     { key: 'GITHUB_TOKEN',           label: 'GitHub',                     secret: true  },
     { key: 'VOICE_TOOLS_OPENAI_KEY', label: 'OpenAI Voice (Whisper/TTS)', secret: true  },
     { key: 'HONCHO_API_KEY',         label: 'Honcho (memory)',            secret: true  },
@@ -2241,8 +2588,6 @@ function app() {
     page: 'setup',
     menuOpen: false,
     vars: {},
-    // Active model is owned by Hermes config.yaml, not the wrapper's .env.
-    model: '',
     gw: {},
     status: {},
     // null while the bot is accepting work; {reason, engaged_at} when hermes'
@@ -2253,7 +2598,13 @@ function app() {
     pending: [],
     approved: [],
     snapshots: [],
+    preUpgrade: null,
+    backupJobs: [],
+    backupJobsRequestSeq: 0,
+    backupStatusError: '',
+    backupActionError: '',
     backupBusy: false,
+    removingBackupId: null,
     restoreBusy: false,
     restoreFile: null,
     restoreDragging: false,
@@ -2263,6 +2614,9 @@ function app() {
     // True only when the SERVER has a persisted complete config.
     // Distinct from isSetupDone, which tracks the in-memory form.
     savedConfigComplete: false,
+    configRevision: '',
+    modelProvider: '',
+    configNeedsLoad: true,
     // Hermes release this image pins, reported by the server (HERMES_REF).
     // Never hardcoded here — it must stay correct when a deployment is pinned
     // to an older release via the Railway variable.
@@ -2271,6 +2625,7 @@ function app() {
     tools,
 
     providerMap: {
+      'ChatGPT (OAuth)':      { key: null, modelKey: '_MODEL_OPENAI_CODEX', isOauth: 'codex' },
       // keyPrefix mirrors hermes' KNOWN_PROVIDER_KEY_PREFIXES (hermes_cli/auth.py,
       // new in v2026.8.27). Hermes SKIPS a key that fails the prefix and only logs
       // a warning, so without this the bot just never answers. Re-check on a bump —
@@ -2292,10 +2647,10 @@ function app() {
       'Step Plan':            { key: 'STEPFUN_API_KEY',      modelKey: '_MODEL_STEPFUN_API_KEY',     placeholder: ''          },
       'Google AI Studio':     { key: 'GEMINI_API_KEY',         modelKey: '_MODEL_GEMINI_API_KEY',         placeholder: 'AIza...'   },
       'Fireworks AI':         { key: 'FIREWORKS_API_KEY',      modelKey: '_MODEL_FIREWORKS_API_KEY',      placeholder: 'fw_...'    },
+      'Atlas Cloud':          { key: 'ATLASCLOUD_API_KEY',     modelKey: '_MODEL_ATLASCLOUD_API_KEY',     placeholder: 'apikey-...', modelPlaceholder: 'e.g. deepseek-ai/deepseek-v4-flash', modelHint: 'Model IDs: GET https://api.atlascloud.ai/v1/models' },
       'Anthropic (Claude)':   { key: 'ANTHROPIC_API_KEY',      modelKey: '_MODEL_ANTHROPIC_API_KEY',      placeholder: 'sk-ant-...' },
       'xAI':                  { key: 'XAI_API_KEY',             modelKey: '_MODEL_XAI_API_KEY',             placeholder: 'xai-...', keyLabel: 'xAI API Key' },
       'AWS Bedrock':          { key: 'AWS_ACCESS_KEY_ID',       modelKey: '_MODEL_AWS_ACCESS_KEY_ID',       placeholder: 'AKIA...', isBedrock: true, keyLabel: 'AWS Access Key ID' },
-      'GitHub Copilot':       { key: 'COPILOT_GITHUB_TOKEN',   modelKey: '_MODEL_COPILOT_GITHUB_TOKEN',   placeholder: 'ghp_... or gho_...', keyLabel: 'GitHub Token' },
       'GMI Cloud':            { key: 'GMI_API_KEY',              modelKey: '_MODEL_GMI_API_KEY',              placeholder: '' },
       'OpenCode Zen':         { key: 'OPENCODE_ZEN_API_KEY',    modelKey: '_MODEL_OPENCODE_ZEN_API_KEY',    placeholder: '' },
       'OpenCode Go':          { key: 'OPENCODE_GO_API_KEY',     modelKey: '_MODEL_OPENCODE_GO_API_KEY',     placeholder: '' },
@@ -2329,6 +2684,7 @@ function app() {
     },
 
     xai: { loading: false, userCode: '', verificationUri: '', status: 'none', error: '' },
+    codex: { connected: false, status: 'not_connected', busy: false, error: '', models: [], confirmedModel: '', modelsLoading: false, modelsError: '', timer: null, sequence: 0 },
 
     selectedProvider: '',
 
@@ -2344,7 +2700,9 @@ function app() {
     get configuredProviders() {
       const list = [];
       for (const [name, p] of Object.entries(this.providerMap)) {
-        if (p.isOauth === 'xai') {
+        if (p.isOauth === 'codex') {
+          if (this.codex.connected) list.push({ providerKey: name, name, model: this.codex.confirmedModel || this.vars._MODEL_OPENAI_CODEX || '', isOauth: true });
+        } else if (p.isOauth === 'xai') {
           if (this.xai.status === 'authorized') {
             list.push({ providerKey: name, name, model: this.vars['_MODEL_XAI_OAUTH'] || '', isOauth: true });
           }
@@ -2363,7 +2721,7 @@ function app() {
     },
 
     get isSetupDone() {
-      return this.configuredProviders.length > 0 && !!this.model;
+      return this.savedConfigComplete || (this.configuredProviders.length > 0 && !!this.vars.LLM_MODEL);
     },
 
     // True once a typed key provably can't work: hermes drops a key failing the
@@ -2380,9 +2738,15 @@ function app() {
       if (!p) return;
       // Load the per-provider stored model so the model field pre-fills.
       const storedModel = p.modelKey ? this.vars[p.modelKey] : null;
-      if (storedModel) this.model = storedModel;
-      else if (p.defaultModel) this.model = p.defaultModel;
-      else if (p.isRouter) this.model = '';
+      if (storedModel) this.vars.LLM_MODEL = storedModel;
+      else if (p.isOauth === 'codex') this.vars.LLM_MODEL = '';
+      else if (p.defaultModel) this.vars.LLM_MODEL = p.defaultModel;
+      else if (p.isRouter) this.vars.LLM_MODEL = '';
+      else if (this.modelProvider === 'openai-codex') this.vars.LLM_MODEL = '';
+      if (p.isOauth === 'codex') {
+        this.loadCodexStatus();
+        if (this.codex.connected) this.loadCodexModels();
+      }
       // Reset xAI flow state if switching away (unless already fully authorized).
       if (p.isOauth !== 'xai' && this.xai.status !== 'authorized') {
         this.xai.status = 'none';
@@ -2395,6 +2759,7 @@ function app() {
     async removeProvider(providerKey) {
       const p = this.providerMap[providerKey];
       if (!p) return;
+      if (p.isOauth === 'codex') { await this.disconnectCodex(); return; }
       if (!confirm(`Remove ${providerKey} provider?`)) return;
       if (p.isOauth === 'xai') {
         await fetch('/setup/api/oauth/xai', { method: 'DELETE' });
@@ -2418,12 +2783,13 @@ function app() {
       }
       if (this.selectedProvider === providerKey) this.selectedProvider = '';
       try {
-        await fetch('/setup/api/config', {
+        const r = await fetch('/setup/api/config', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ vars: { ...this.vars }, _restart: true }),
+          body: JSON.stringify({ vars: { ...this.vars }, _restart: true, _config_revision: this.configRevision }),
         });
-      } catch {}
+        if (!r.ok) { const d = await r.json().catch(() => ({})); this.notify(d.error || 'Provider removal failed', false); return; }
+      } catch { this.notify('Provider removal failed. Check your connection and retry.', false); return; }
       await this.loadConfig();
       this.notify(`${providerKey} removed`, true);
     },
@@ -2446,6 +2812,149 @@ function app() {
       if (t.key === 'BROWSERBASE_API_KEY') this.vars.BROWSERBASE_PROJECT_ID = '';
     },
 
+    async codexRequest(path = '', options = {}) {
+      const r = await fetch('/setup/api/oauth/codex' + path, options);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const error = new Error(d.error || 'ChatGPT request failed. Retry the request.');
+        error.status = r.status;
+        throw error;
+      }
+      return d;
+    },
+
+    scheduleCodexPoll() {
+      clearTimeout(this.codex.timer);
+      if (this.codex.status === 'waiting') {
+        this.codex.timer = setTimeout(() => this.loadCodexStatus(), Math.max(3000, (this.codex.poll_interval || 5) * 1000));
+      }
+    },
+
+    async loadCodexStatus() {
+      if (this.codex.busy) return;
+      const sequence = this.codex.sequence;
+      try {
+        const d = await this.codexRequest();
+        if (sequence !== this.codex.sequence) return;
+        this.codex.connected = !!d.connected;
+        this.codex.status = d.status;
+        this.codex.error = d.error || '';
+        if (d.status === 'waiting' && !this.selectedProvider) {
+          this.selectedProvider = 'ChatGPT (OAuth)';
+          this.vars.LLM_MODEL = this.vars._MODEL_OPENAI_CODEX || '';
+        }
+        for (const key of ['user_code', 'verification_url', 'expires_at', 'poll_interval']) this.codex[key] = d[key] || '';
+        if (d.status === 'connected' && this.selectedProvider === 'ChatGPT (OAuth)' && !this.codex.models.length && !this.codex.modelsLoading) {
+          await this.loadCodexModels();
+        }
+      } catch (e) {
+        if (sequence !== this.codex.sequence) return;
+        this.codex.error = e.status === 401 ? 'Your admin session expired. Sign in again to check authorization.' : e.message;
+        if (e.status === 401) { clearTimeout(this.codex.timer); return; }
+      }
+      this.scheduleCodexPoll();
+    },
+
+    async startCodex() {
+      if (this.codex.busy) return;
+      clearTimeout(this.codex.timer);
+      ++this.codex.sequence;
+      this.codex.busy = true;
+      this.codex.error = '';
+      this.codex.models = [];
+      try {
+        const d = await this.codexRequest('/start', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({_config_revision: this.configRevision}),
+        });
+        if (d.previous_revision === this.configRevision) this.configRevision = d.config_revision;
+        this.codex.status = d.status;
+        for (const key of ['user_code', 'verification_url', 'expires_at', 'poll_interval']) this.codex[key] = d[key] || '';
+      } catch (e) { this.codex.error = e.message; }
+      finally { this.codex.busy = false; }
+      this.scheduleCodexPoll();
+    },
+
+    async cancelCodex() {
+      if (this.codex.busy) return;
+      ++this.codex.sequence;
+      clearTimeout(this.codex.timer);
+      this.codex.busy = true;
+      try {
+        await this.codexRequest('/cancel', {method: 'POST'});
+        this.codex.status = 'not_connected';
+        this.codex.error = '';
+      } catch (e) {
+        this.codex.error = e.message;
+        this.notify('Cancellation was not confirmed. ' + e.message, false);
+        this.scheduleCodexPoll();
+        return;
+      }
+      finally { this.codex.busy = false; }
+      await this.loadCodexStatus();
+      this.notify(this.codex.connected ? 'Request closed. ChatGPT is connected; use Disconnect to remove saved authorization.' : 'Authorization request closed', true);
+    },
+
+    async disconnectCodex() {
+      if (this.codex.busy || !confirm('Disconnect all saved ChatGPT/Codex accounts for the default profile? Hermes will pause while credentials are removed. Named profiles using these credentials will need to reconnect. Chats, files and other API keys are kept.')) return;
+      ++this.codex.sequence;
+      clearTimeout(this.codex.timer);
+      this.codex.busy = true;
+      this.codex.error = '';
+      try {
+        await this.codexRequest('', {method: 'DELETE'});
+        this.codex.connected = false;
+        this.codex.status = 'not_connected';
+        this.codex.models = [];
+        if (this.selectedProvider === 'ChatGPT (OAuth)') this.selectedProvider = '';
+        await this.loadConfig();
+        await this.loadStatus();
+        this.notify('ChatGPT disconnected', true);
+      } catch (e) { this.codex.error = e.message; this.notify(e.message, false); }
+      finally { this.codex.busy = false; }
+    },
+
+    async confirmCodexModel() {
+      const model = this.vars.LLM_MODEL;
+      if (this.codex.busy || !this.codex.connected || !this.codex.models.includes(model)) return;
+      this.codex.busy = true;
+      this.codex.error = '';
+      try {
+        const r = await fetch('/setup/api/config', {
+          method: 'PUT', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({vars: {LLM_MODEL: model}, _active_oauth_provider: 'openai-codex', _restart: false, _config_revision: this.configRevision}),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.ok !== true) throw new Error(d.error || 'Could not confirm the model. Retry before starting Hermes.');
+        this.configRevision = d.config_revision;
+        this.savedConfigComplete = !!d.config_complete;
+        this.modelProvider = 'openai-codex';
+        this.codex.confirmedModel = model;
+        this.vars._MODEL_OPENAI_CODEX = model;
+        this.notify('ChatGPT model confirmed. Use Save & Start when ready.', true);
+      } catch (e) { this.codex.error = e.message; this.notify(e.message, false); }
+      finally { this.codex.busy = false; }
+    },
+
+    async loadCodexModels() {
+      if (this.codex.modelsLoading) return;
+      const sequence = this.codex.sequence;
+      this.codex.modelsLoading = true;
+      this.codex.modelsError = '';
+      try {
+        const d = await this.codexRequest('/models');
+        if (sequence !== this.codex.sequence) return;
+        this.codex.models = d.models || [];
+        if (!this.codex.models.length) this.codex.modelsError = 'Hermes returned no models. Reload the list or check your connection in Hermes Dashboard → Keys.';
+      } catch (e) { if (sequence === this.codex.sequence) this.codex.modelsError = e.message; }
+      finally { this.codex.modelsLoading = false; }
+    },
+
+    async copyCodexCode() {
+      try { await navigator.clipboard.writeText(this.codex.user_code || ''); this.notify('Code copied', true); }
+      catch { this.notify('Select the code and copy it manually.', false); }
+    },
+
     async startXaiOauth() {
       this.xai.loading = true;
       this.xai.error = '';
@@ -2453,7 +2962,7 @@ function app() {
         const r = await fetch('/setup/api/oauth/xai/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: this.model || 'grok-4.3' }),
+          body: JSON.stringify({ model: this.vars.LLM_MODEL || 'grok-4.3' }),
         });
         const d = await r.json();
         if (!r.ok) { this.xai.error = d.error || 'Failed to start OAuth'; this.xai.loading = false; return; }
@@ -2482,10 +2991,15 @@ function app() {
       // setup form — and on the Backup page that looks like the restore blew up.
       ['dragover','drop'].forEach(evt =>
         window.addEventListener(evt, e => { e.preventDefault(); }, false));
-      await Promise.all([this.loadConfig(), this.loadStatus(), this.loadLogs(), this.loadPairing(), this.loadSnapshots()]);
+      // Status polling must start before any initial request can wait on
+      // preparation. Status loads settings when Hermes becomes ready.
       setInterval(() => this.loadStatus(),  5000);
       setInterval(() => this.loadLogs(),    3000);
       setInterval(() => this.loadPairing(), 5000);
+      setInterval(() => {
+        if (this.page === 'backup' || this.backupJobs.some(j => j.status === 'running')) this.loadBackupJobs();
+      }, 3000);
+      await Promise.all([this.loadStatus(), this.loadLogs(), this.loadPairing(), this.loadSnapshots(), this.loadBackupJobs()]);
     },
 
     async loadConfig() {
@@ -2494,10 +3008,16 @@ function app() {
         if (r.ok) {
           const d = await r.json();
           this.vars = d.vars || {};
-          this.model = d.model || '';
+          this.configRevision = d.config_revision;
+          this.modelProvider = d.model_config?.provider || '';
+          this.codex.confirmedModel = this.modelProvider === 'openai-codex' ? d.model_config.model : '';
+          if (d.model_config?.model) this.vars.LLM_MODEL = d.model_config.model;
+          if (d.model_config?.provider === 'openai-codex') this.vars._MODEL_OPENAI_CODEX = d.model_config.model;
+          this.configNeedsLoad = false;
           // Refresh xAI OAuth status (drives configuredProviders computed getter).
           const xs = await fetch('/setup/api/oauth/xai/status').then(r2 => r2.json()).catch(() => ({ status: 'none' }));
           this.xai.status = xs.status;
+          await this.loadCodexStatus();
           // Detect active channels
           this.channelsEnabled = {
             telegram:   !!(this.vars.TELEGRAM_BOT_TOKEN),
@@ -2512,19 +3032,23 @@ function app() {
           for (const t of this.tools) {
             this.toolsEnabled[t.key] = !!(this.vars[t.key]);
           }
-          // Server computes readiness from Hermes' config.yaml assignment.
-          this.savedConfigComplete = !!d.complete;
+          // savedConfigComplete: server has at least one provider + model.
+          this.savedConfigComplete = !!d.config_complete;
         }
       } catch {}
     },
 
     async saveConfig() {
       this.saving = true;
-      // Keep per-provider display metadata without making .env authoritative
-      // for runtime model routing.
+      // Sync per-provider model key so the configured list shows the right model.
       const p = this.selectedProvider ? this.providerMap[this.selectedProvider] : null;
-      if (p && this.model) {
-        if (p.modelKey) this.vars[p.modelKey] = this.model;
+      if (p?.isOauth === 'codex' && (this.codex.busy || this.codex.status !== 'connected' || !this.codex.models.includes(this.vars.LLM_MODEL))) {
+        this.notify('Complete ChatGPT authorization and choose a listed model before saving.', false);
+        this.saving = false;
+        return;
+      }
+      if (p && this.vars.LLM_MODEL) {
+        if (p.modelKey) this.vars[p.modelKey] = this.vars.LLM_MODEL;
       }
       try {
         const r = await fetch('/setup/api/config', {
@@ -2532,7 +3056,6 @@ function app() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             vars: { ...this.vars },
-            _model: this.model,
             _restart: this.restartOnSave,
             // Tells the backend which provider's key/model pair this save
             // action just edited, so it can pin config.yaml's model.provider
@@ -2541,6 +3064,8 @@ function app() {
             // soon as a second provider key exists. Empty when the user
             // saved without touching a provider (e.g. just a channel toggle).
             _active_provider_key: (p && p.key) ? p.key : '',
+            _active_oauth_provider: p?.isOauth === 'codex' ? 'openai-codex' : '',
+            _config_revision: this.configRevision,
           }),
         });
         if (r.ok) {
@@ -2571,9 +3096,12 @@ function app() {
         const r = await fetch('/setup/api/status');
         if (r.ok) {
           const d = await r.json();
+          const becameReady = d.preparation?.state === 'ready' && this.status.preparation?.state !== 'ready';
+          if (becameReady) this.configNeedsLoad = true;
           this.status = d; this.gw = d.gateway||{};
           this.paused = d.paused || null;
           if (d.hermes_version) this.hermesVersion = d.hermes_version;
+          if (d.preparation?.state === 'ready' && this.configNeedsLoad) await this.loadConfig();
         }
       } catch {}
     },
@@ -2599,9 +3127,22 @@ function app() {
       } catch {}
     },
 
-    async startGw()        { await fetch('/setup/api/gateway/start',   {method:'POST'}); this.notify('Starting…',   true); setTimeout(()=>this.loadStatus(),1000); },
-    async stopGw()         { await fetch('/setup/api/gateway/stop',    {method:'POST'}); this.notify('Stopping…',   true); setTimeout(()=>this.loadStatus(),1000); },
-    async restartGateway() { await fetch('/setup/api/gateway/restart', {method:'POST'}); this.notify('Restarting…', true); setTimeout(()=>this.loadStatus(),2000); },
+    async hermesAction(path, message) {
+      try {
+        const r = await fetch(path, {method: 'POST'});
+        const d = await r.json();
+        this.notify(r.ok ? message : (d.error || 'Action failed'), r.ok);
+      } catch { this.notify('Could not confirm the action. Refresh Status before retrying.', false); }
+      await this.loadStatus();
+    },
+    async startGw()        { await this.hermesAction('/setup/api/gateway/start', 'Gateway start requested'); },
+    async stopGw()         { await this.hermesAction('/setup/api/gateway/stop', 'Gateway stopped'); },
+    async restartGateway() { await this.hermesAction('/setup/api/gateway/restart', 'Gateway restart requested'); },
+    async applyDependencies() {
+      if (!confirm('Restart Hermes processes to apply dependencies? Active replies may be interrupted; open chats briefly reconnect.')) return;
+      await this.hermesAction('/setup/api/dependencies/apply', 'Hermes process reload requested');
+    },
+    async retryPreparation() { await this.hermesAction('/setup/api/preparation/retry', 'Preparation retry started'); },
 
     // Clears hermes' ESTOP sentinel. No gateway restart: hermes re-stats the
     // file on every check, so the next message is served immediately and the
@@ -2627,43 +3168,99 @@ function app() {
     },
     async revoke(platform, user_id) {
       if (!confirm('Revoke access for this user?')) return;
-      await fetch('/setup/api/pairing/revoke', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({platform,user_id}) });
-      this.notify('Revoked', true); await this.loadPairing();
+      try {
+        const r = await fetch('/setup/api/pairing/revoke', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({platform,user_id}) });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.ok) this.notify(d.warning || 'Pairing approval removed', true);
+        else this.notify(d.error || 'Could not revoke access', false);
+        await this.loadPairing();
+      } catch (e) { this.notify('Could not revoke access: ' + e.message, false); }
     },
 
-    async downloadBackup() {
-      this.backupBusy = true;
+    backupJobText(job) {
+      if (job.status === 'ready') return `${this.fmtBytes(job.size_bytes)} · Download by ${this.fmtDate(job.expires_at)}`;
+      if (job.status !== 'running') return '';
+      const stage = job.phase === 'verifying' ? 'Verifying archive' :
+                    job.phase === 'archiving' ? 'Writing archive' :
+                    job.phase === 'scanning' ? 'Scanning files' : 'Starting Hermes backup';
+      const count = job.total_files ? ` · ${job.completed_files || 0} of ${job.total_files} files` : '';
+      return `${stage}${count} · ${this.fmtUptime(job.elapsed_seconds)} elapsed`;
+    },
+
+    async loadBackupJobs() {
+      const requestSeq = ++this.backupJobsRequestSeq;
       try {
-        const r = await fetch('/setup/api/backup/download');
-        if (!r.ok) {
-          const e = await r.json().catch(() => ({}));
-          this.notify(e?.error || 'Backup failed', false);
-          return;
-        }
-        // Set by the server when the archive is missing state.db — hermes can
-        // now drop it and still exit 0, so a "successful" backup may not be a
-        // usable one. Surface it rather than hand over a silent partial.
-        const backupWarning = r.headers.get('x-backup-warning');
-        const blob = await r.blob();
-        const disposition = r.headers.get('content-disposition') || '';
-        const match = disposition.match(/filename="?([^"]+)"?/);
-        const filename = match ? match[1] : `hermes-backup-${Date.now()}.zip`;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url; a.download = filename;
-        document.body.appendChild(a); a.click(); a.remove();
-        URL.revokeObjectURL(url);
-        this.notify(backupWarning || 'Backup downloaded', !backupWarning);
+        const r = await fetch('/setup/api/backup/jobs', {cache: 'no-store'});
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || 'Could not read backup status');
+        if (requestSeq !== this.backupJobsRequestSeq) return;
+        this.backupJobs = data.jobs || [];
+        this.backupStatusError = '';
       } catch (e) {
-        this.notify('Backup failed: ' + e.message, false);
+        if (requestSeq !== this.backupJobsRequestSeq) return;
+        this.backupStatusError = `Could not refresh backup status: ${e.message}. Retry with Refresh status.`;
+      }
+    },
+
+    async createBackup() {
+      this.backupBusy = true;
+      this.backupActionError = '';
+      const attemptedAt = Date.now() / 1000;
+      try {
+        const r = await fetch('/setup/api/backup/jobs', {method: 'POST'});
+        const data = await r.json();
+        if (!r.ok) {
+          throw new Error(data.error || 'Could not start backup');
+        }
+        this.backupJobsRequestSeq++;
+        this.backupJobs = [data.job, ...this.backupJobs.filter(j => j.id !== data.job.id)];
+        this.backupStatusError = '';
+      } catch (e) {
+        // The start response can be lost after the server accepted the job.
+        // Re-read durable job state before telling the user to start another.
+        await this.loadBackupJobs();
+        if (!this.backupJobs.some(j => j.status === 'running' || j.started_at >= attemptedAt - 2)) {
+          this.backupStatusError = `Could not confirm a new backup: ${e.message}. Refresh status before retrying.`;
+        }
       }
       this.backupBusy = false;
+    },
+
+    async removeBackupJob(job) {
+      if (job.status === 'running' || this.removingBackupId) return;
+      const message = job.status === 'ready'
+        ? 'Remove this backup and permanently delete its prepared ZIP? Download it first if you need it.'
+        : 'Remove this backup entry from the list?';
+      if (!confirm(message)) return;
+      this.removingBackupId = job.id;
+      this.backupActionError = '';
+      try {
+        const r = await fetch(`/setup/api/backup/jobs/${encodeURIComponent(job.id)}`, {method: 'DELETE'});
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || 'The server could not remove this backup');
+        this.backupJobsRequestSeq++;
+        this.backupJobs = this.backupJobs.filter(item => item.id !== job.id);
+        await this.loadBackupJobs();
+      } catch (e) {
+        // A lost response may arrive after the server removed the job. Re-read
+        // before showing an error or encouraging another click.
+        await this.loadBackupJobs();
+        if (this.backupJobs.some(item => item.id === job.id)) {
+          this.backupActionError = `Could not remove backup: ${e.message}`;
+        }
+      } finally {
+        this.removingBackupId = null;
+      }
     },
 
     async loadSnapshots() {
       try {
         const r = await fetch('/setup/api/backup/snapshots');
         if (r.ok) this.snapshots = (await r.json()).snapshots || [];
+      } catch {}
+      try {
+        const r = await fetch('/setup/api/backup/pre-upgrade');
+        if (r.ok) this.preUpgrade = (await r.json()).backup || null;
       } catch {}
     },
 
@@ -2689,7 +3286,7 @@ function app() {
 
     async restoreBackup() {
       if (!this.restoreFile) return;
-      if (!confirm('Restore from this backup? This overwrites the current config, credentials, and data on this deployment, and briefly restarts the gateway. A safety snapshot of the current state is taken first.')) return;
+      if (!confirm('Restore from this backup? Hermes stops while current config, credentials, and data are replaced and prepared. A safety snapshot of the current state is taken first.')) return;
       this.restoreBusy = true;
       try {
         const fd = new FormData();
@@ -2697,10 +3294,13 @@ function app() {
         const r = await fetch('/setup/api/backup/restore', { method: 'POST', body: fd });
         const d = await r.json().catch(() => ({}));
         if (r.ok) {
-          this.notify(d.warning ? `Restored, but: ${d.warning}` : 'Restore complete', !d.warning);
+          const result = d.preparing
+            ? 'Archive imported. Hermes is preparing the restored data; watch the preparation status above.'
+            : 'Restore complete — your config and data were replaced and the gateway restarted.';
+          this.notify(d.warning ? `${result} ${d.warning}` : result, !d.warning);
           this.setRestoreResult(d.warning
-            ? { ok: false, warn: true, msg: `Restored, but: ${d.warning}` }
-            : { ok: true, msg: 'Restore complete — your config and data were replaced and the gateway restarted.' });
+            ? { ok: false, warn: true, msg: `${result} ${d.warning}` }
+            : { ok: true, msg: result });
           this.restoreFile = null;
           if (this.$refs.restoreInput) this.$refs.restoreInput.value = '';
           await Promise.all([this.loadConfig(), this.loadStatus(), this.loadSnapshots()]);

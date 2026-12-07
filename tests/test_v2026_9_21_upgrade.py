@@ -1,4 +1,4 @@
-"""Regression coverage for the template's Hermes v2026.9.21 integration.
+"""Regression coverage from v2026.9.21, carried into the v2026.9.24 upgrade.
 
 Uses only stdlib unittest so the same file can run on the host and inside the
 release image without installing the upstream development/test extras.
@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import yaml
+import hermes_yaml as yaml
 from starlette.datastructures import UploadFile
 from starlette.responses import FileResponse, JSONResponse
 
@@ -34,6 +34,14 @@ def load_server(home: Path):
         raise RuntimeError("could not load server.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if importlib.util.find_spec("hermes_cli") is None:
+        # Router/config merge tests also run outside the Docker image, where
+        # the upstream Hermes package is not installed. Exercise the merge
+        # logic with a local persistence seam; Docker runs the real upstream
+        # atomic, comment-preserving writer.
+        module._write_config_atomic = lambda path, data: path.write_text(
+            yaml.safe_dump(data, sort_keys=False), encoding="utf-8"
+        )
     return module
 
 
@@ -47,7 +55,7 @@ class UpgradeServerMixin:
             {
                 "HERMES_HOME": str(self.home),
                 "ADMIN_PASSWORD": "test-password",
-                "HERMES_REF": "v2026.9.24",
+                "HERMES_REF": "v2026.9.21",
             },
             clear=True,
         )
@@ -87,7 +95,7 @@ class BackupExclusionTests(UpgradeServerMixin, unittest.TestCase):
 
         self.assertEqual(
             self.server._live_db_names(),
-            {Path(rel).name for rel in included},
+            included,
         )
 
     def test_kept_cache_subdirs_are_positive_allowlist(self):
@@ -402,15 +410,12 @@ class RouterProviderConfigTests(UpgradeServerMixin, unittest.TestCase):
         )
 
     def test_router_requires_both_key_and_base_url_for_setup_completion(self):
-        # Fork: the model lives in config.yaml, not .env (see read_model_assignment).
-        (self.home / "config.yaml").write_text(
-            yaml.safe_dump({"model": {"default": "auto", "provider": "auto"}}),
-            encoding="utf-8",
-        )
         self.assertFalse(self.server.is_config_complete({
+            "LLM_MODEL": "auto",
             "OMNIROUTE_API_KEY": "secret",
         }))
         self.assertTrue(self.server.is_config_complete({
+            "LLM_MODEL": "auto",
             "OMNIROUTE_API_KEY": "secret",
             "OMNIROUTE_BASE_URL": "https://omni.example/v1",
         }))
@@ -424,13 +429,12 @@ class RouterProviderEndpointTests(UpgradeServerMixin, unittest.IsolatedAsyncioTe
     async def test_save_pins_named_router_without_putting_secret_in_request(self):
         class Request:
             async def json(_self):
-                # Fork: the setup UI sends the model as `_model`, never as a .env var.
                 return {
                     "vars": {
+                        "LLM_MODEL": "cc/claude-sonnet-4-6",
                         "NINEROUTER_API_KEY": "nine-secret",
                         "NINEROUTER_BASE_URL": "https://nine.example/v1",
                     },
-                    "_model": "cc/claude-sonnet-4-6",
                     "_active_provider_key": "NINEROUTER_API_KEY",
                     "_restart": False,
                 }
@@ -519,41 +523,30 @@ class RouterProviderUiTests(unittest.TestCase):
 class ReleasePinTests(unittest.TestCase):
     def test_dockerfile_pins_target_release(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("ARG HERMES_REF=v2026.9.24", dockerfile)
+        self.assertIn("ARG HERMES_REF=v0.23.4", dockerfile)
+        self.assertIn("8fc0374447313e276f6b9a2764bfc750190c966a", dockerfile)
+
+    def test_both_stages_share_one_debian_base(self):
+        # libsqlite from the build stage must match the runtime libc.
+        bases = [line.split()[1] for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+                 if line.startswith("FROM ")]
+        self.assertEqual(len(bases), 2)
+        self.assertEqual(bases[0], bases[1])
+        self.assertIn("@sha256:", bases[0])
+
+    def test_build_helper_matches_v0_23_4_toolchain(self):
+        helper = (ROOT / "template_helpers" / "build_hermes_image.py").read_text(encoding="utf-8")
+        self.assertIn('ensure("pnpm", explicit=True)', helper)
+        self.assertIn("symlinks=False", helper)  # pnpm links typescript into a deleted store
+        self.assertNotIn("from hermes_state_repair", helper)
+        self.assertIn('"fal", "documents"', helper)
+        self.assertNotIn("npm_config_install_links", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
 
     def test_dockerfile_pins_fixed_sqlite_runtime(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("ARG SQLITE_AUTOCONF_VERSION=3530400", dockerfile)
         self.assertIn("libsqlite3.so.3.53.4", dockerfile)
-        self.assertIn("v < (3, 51, 3)", dockerfile)
-        self.assertIn("tokenize='trigram'", dockerfile)
 
-
-
-class ExtraProfileMultiplexTests(UpgradeServerMixin, unittest.TestCase):
-    """Fork: HERMES_EXTRA_PROFILES only spawns profiles opted out of multiplexing."""
-
-    def _write_profile(self, name: str, config: dict | None) -> None:
-        profile = self.home / "profiles" / name
-        profile.mkdir(parents=True, exist_ok=True)
-        if config is not None:
-            (profile / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
-
-    def test_multiplexed_profile_is_not_standalone(self):
-        self._write_profile("eko", {"model": {"default": "glm"}})
-        self.assertFalse(self.server.profile_is_standalone("eko"))
-
-    def test_missing_or_unreadable_config_is_not_standalone(self):
-        self.assertFalse(self.server.profile_is_standalone("ghost"))
-        self._write_profile("broken", None)
-        (self.home / "profiles" / "broken" / "config.yaml").write_text("gateway: [", encoding="utf-8")
-        self.assertFalse(self.server.profile_is_standalone("broken"))
-
-    def test_explicit_standalone_profile_is_spawnable(self):
-        self._write_profile("pip", {"gateway": {"standalone": True}})
-        self.assertTrue(self.server.profile_is_standalone("pip"))
-        self._write_profile("sol", {"gateway": {"standalone": "yes"}})
-        self.assertFalse(self.server.profile_is_standalone("sol"))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

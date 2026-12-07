@@ -4,18 +4,20 @@ This is gldnlab's fork of praveen-ks-2001/hermes-agent-template. It deploys real
 
 ## What this fork adds over upstream
 
-One patch, ~23 lines in `server.py`: multi-profile gateway supervision via the `HERMES_EXTRA_PROFILES` env var (comma-separated profile names). The admin server auto-starts, crash-restarts, and cleanly stops a gateway for each listed profile, same as the default profile.
+Since 2026-12-06 (Hermes v0.23.4) the fork is **upstream + one Dockerfile block**: the Claude Code CLI install (look for "gldnlab fork" in the Dockerfile), needed by the `claude-subscription-directsdk-experimental` provider plugin. Keep it that way — every other difference makes the next upstream merge painful.
 
-- Do NOT drop this patch when merging upstream. After any merge, verify with: `grep -c HERMES_EXTRA_PROFILES server.py` (expect several hits) and `python3 -m py_compile server.py`.
-- **Since Hermes v2026.9.x the default gateway multiplexes profiles itself.** `gateway.multiplex_profiles` is on by default (there's no opt-out) and Hermes writes `true` into the default profile's config.yaml on first boot. The default gateway then serves every named profile in-process, and a separate per-profile gateway exits 78 ("fatal config"), which this supervisor never respawns. So `server.py` now spawns a listed profile only if its own config.yaml sets `gateway.standalone: true` (Hermes's temporary compatibility shim, see `profile_is_standalone()`). Any other listed profile is left to the multiplexer. Check `hermes -p <name> gateway status` to see which process serves a profile.
-- On Hermes v2026.8.x and earlier the patch was the only multi-profile support: the template had none, and Hermes's native per-profile supervision (s6-overlay / systemd) only existed in the official Docker image or bare-metal installs.
+Dropped in that upgrade (no longer needed):
+- `HERMES_EXTRA_PROFILES` multi-profile supervision. Hermes' default gateway multiplexes every named profile itself (`gateway.multiplex_profiles`), and no profile uses `gateway.standalone`. The env var is still set on Owners/Team but is now ignored.
+- "config.yaml owns the model" patch — upstream fixed it (`preserve_model=True` on gateway start).
+- Dashboard themes (`clear`, `clear-team`) — already seeded onto each /data volume, which is what Hermes reads.
 
-## Merging upstream
+## Updating
 
-`git fetch upstream && git merge upstream/main` — upstream is https://github.com/praveen-ks-2001/hermes-agent-template. Merges have been clean so far. When the merge bumps `HERMES_REF` in the Dockerfile, re-check that the pip install extras still match upstream hermes-agent's `pyproject.toml`.
+`git fetch upstream && git merge upstream/main` (upstream: https://github.com/praveen-ks-2001/hermes-agent-template). Upstream pins `HERMES_REF` and its build helper to a specific Hermes release, so follow upstream's pin rather than bumping `HERMES_REF` on our own. Pushing `main` redeploys Hermes-Owners and Hermes-Team (project `hermes`) and Hermes-Mia (project `mia-alphaclaw`). Hermes-Cap is NOT on main: it is deployed with `railway up` from branch `cap/silent-redundant-runs`, which carries Cap-specific Hermes patches.
 
 ## Operational gotchas learned in production
 
+- **Gateway auto-start needs a provider API key in /data/.hermes/.env** (upstream's `is_config_complete`), even though our model provider is the Claude subscription plugin. All boxes currently pass via GLM_API_KEY / OPENROUTER_API_KEY. If you remove those keys, the gateway won't start on boot.
 - **Memory leaks come from MCP subprocesses, not Hermes itself.** MCP integrations (e.g. remote mail MCPs, `npx`-launched servers) each run as an `npm exec` → `sh` → `node` process tree of ~100–170 MB. Orphans can accumulate across agent sessions and grow the container by gigabytes over weeks (observed: 7 GB on a container whose healthy footprint is ~0.7 GB). A gateway restart reaps them. On metered hosts (Railway bills per GB-minute), consider a container memory cap so accumulation triggers a self-healing restart instead of a growing bill.
 - Config, credentials, pairings, and memories all live on the `/data` volume — container restarts and redeploys never lose them.
 - The admin dashboard is two layers: this template's login/setup/supervision wrapper, reverse-proxying Hermes's own native web dashboard (`hermes dashboard`, loopback :9119).
