@@ -107,6 +107,19 @@ ENV PATH="/opt/hermes/bin:/opt/hermes/wrapper-venv/bin:${PATH}" \
 RUN mkdir -p /data/.hermes && \
     printf '%s\n' 'case ":$PATH:" in *:/opt/hermes/bin:*) ;; *) PATH="/opt/hermes/bin:/opt/hermes/wrapper-venv/bin:$PATH" ;; esac' \
         'export PATH' > /etc/profile.d/hermes.sh
+# ── gldnlab fork: the ONLY change from upstream ──────────────────────────────
+# Claude Code CLI for the claude-subscription-directsdk-experimental provider
+# plugin (installed by the operator onto the /data volume). The plugin shells
+# out to `claude`, so the CLI must be in the image. Uses Anthropic's native
+# installer (no Node needed), copied to /usr/local/bin so it survives HOME=/data.
+# Auth comes from the CLAUDE_CODE_OAUTH_TOKEN service variable.
+ARG CLAUDE_CODE_VERSION=2.1.337
+ENV DISABLE_AUTOUPDATER=1
+RUN curl -fsSL https://claude.ai/install.sh | HOME=/root bash -s "${CLAUDE_CODE_VERSION}" && \
+    install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude && \
+    rm -rf /root/.local /root/.claude /root/.claude.json && \
+    claude --version
+
 COPY server.py /app/server.py
 COPY template_helpers/ /app/template_helpers/
 COPY templates/ /app/templates/
